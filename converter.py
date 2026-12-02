@@ -63,6 +63,10 @@ _SNELL_LEGACY_FIELD_RES = {
     "port": re.compile(r'^[^=]+=[^,]*,[^,]*,\s*([^,]*?)\s*(?=,|$)'),
     "psk": re.compile(r'(?<![\w-])psk\s*=\s*([^,]*?)\s*(?=,|$)'),
 }
+# Optional selector key: whitespace-separated hosts. When present, only nodes
+# whose server field literally equals one of them are rewritten; the file's
+# other version=6+ nodes are disabled as if the file had no override.
+SNELL_LEGACY_SERVERS_KEY = "servers"
 SNELL_LEGACY_FILENAME = "snell-legacy.ini"
 
 # Sections that should be entirely commented out in v4 (static names).
@@ -712,11 +716,27 @@ def _replace_group(regex, line, value):
     return line if m is None else line[:m.start(1)] + value + line[m.end(1):]
 
 
-def snell_legacy_line(line, legacy):
+def snell_legacy_fields(line, legacy):
+    """The override fields that apply to this node, or None.
+
+    Without a servers selector the whole file's override applies; with one,
+    only a node whose server field is literally listed gets it.
+    """
+    if not legacy:
+        return None
+    fields = {k: v for k, v in legacy.items() if k != SNELL_LEGACY_SERVERS_KEY}
+    servers = legacy.get(SNELL_LEGACY_SERVERS_KEY)
+    if servers is None:
+        return fields
+    m = _SNELL_LEGACY_FIELD_RES["server"].search(line)
+    return fields if m and m.group(1) in servers.split() else None
+
+
+def snell_legacy_line(line, fields):
     """Point a snell version=6+ node at the server's v4-compatible instance:
     version becomes 4 and each overridden field takes its value."""
     line = _replace_group(_SNELL_VERSION_RE, line, "4")
-    for key, value in legacy.items():
+    for key, value in fields.items():
         line = _replace_group(_SNELL_LEGACY_FIELD_RES[key], line, value)
     return line
 
@@ -724,8 +744,9 @@ def snell_legacy_line(line, legacy):
 def transform_proxy_line(line, stats, filename, line_num, section, legacy=None):
     """Transform a single proxy line in [Proxy] section.
 
-    legacy: this file's snell override ({field: value}) or None. Only field
-    names ever reach the change log, never values.
+    legacy: this file's snell override ({field: value}, plus an optional
+    servers selector) or None. Only field names ever reach the change log,
+    never values.
     """
     proxy_type = extract_proxy_type(line)
     if not proxy_type:
@@ -742,11 +763,12 @@ def transform_proxy_line(line, stats, filename, line_num, section, legacy=None):
     # Comment out proxies v4 cannot use (v5+ only types, snell version=6+),
     # unless the file's server keeps a v4-compatible snell instance.
     reason = v5plus_only_proxy_reason(line)
-    if reason and legacy and proxy_type == "snell":
-        line = snell_legacy_line(line, legacy)
-        stats.count_params(filename, 1 + len(legacy))
+    fields = snell_legacy_fields(line, legacy) if reason and proxy_type == "snell" else None
+    if fields:
+        line = snell_legacy_line(line, fields)
+        stats.count_params(filename, 1 + len(fields))
         stats.add_change(filename, line_num, section, f"{reason} → version=4",
-                         f"{name} (旧版实例: {', '.join(legacy)})")
+                         f"{name} (旧版实例: {', '.join(fields)})")
         reason = None
     if reason:
         stats.count_commented(filename)
@@ -1850,9 +1872,9 @@ def default_snell_legacy_path():
 
 def _check_legacy_section(path, name, fields):
     """Exit on a malformed section. Messages name keys, never values."""
-    unknown = sorted(set(fields) - set(_SNELL_LEGACY_FIELD_RES))
-    if unknown or not fields:
-        sys.exit(f"错误: {path} [{name}] 只允许 server / port / psk 且至少一个"
+    unknown = sorted(set(fields) - set(_SNELL_LEGACY_FIELD_RES) - {SNELL_LEGACY_SERVERS_KEY})
+    if unknown or not set(fields) & set(_SNELL_LEGACY_FIELD_RES):
+        sys.exit(f"错误: {path} [{name}] 只允许 server / port / psk（至少一个）及可选的 servers"
                  f"（未知键: {', '.join(unknown) or '无'}）")
     for key, value in fields.items():
         if not value or "," in value or "\n" in value or (key == "port" and not value.isdigit()):
@@ -1862,7 +1884,8 @@ def _check_legacy_section(path, name, fields):
 def load_snell_legacy(path):
     """Parse a snell legacy override file into {source basename: {field: value}}.
 
-    INI sections are source basenames; keys are server / port / psk. Parse
+    INI sections are source basenames; keys are server / port / psk, plus
+    an optional servers selector (see snell_legacy_fields). Parse
     errors report only the exception type: configparser messages quote the
     offending line, which may hold a secret.
     """

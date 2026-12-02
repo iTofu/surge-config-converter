@@ -3923,6 +3923,104 @@ class TestSnellLegacyOverride:
         assert nodes[0] == "# [V5+] " + self.V6
 
 
+# --- T81: snell legacy override limited to listed backend servers ---
+
+class TestSnellLegacyServers:
+    PSK = "FAKE-LEGACY-PSK-0000"
+    LISTED = "S6 = snell, listed.fake.example, 6000, psk=FAKE-V6-PSK, version=6"
+    OTHER = "R6 = snell, relay.fake.example, 6000, psk=FAKE-V6-PSK, version=6"
+
+    def _run(self, tmp_path, fields):
+        tmp_path.mkdir(parents=True, exist_ok=True)
+        (tmp_path / "nodes.dconf").write_text(self.LISTED + "\n" + self.OTHER + "\n")
+        main = tmp_path / "main.conf"
+        main.write_text(
+            "[Proxy]\n"
+            "#!include nodes.dconf\n"
+            "[Proxy Group]\n"
+            "GL = select, S6\n"
+            "GR = select, R6\n"
+            "GB = select, S6, R6\n"
+            "[Rule]\n"
+            "DOMAIN,l.com,GL\n"
+            "DOMAIN,r.com,GR\n"
+        )
+        legacy = None if fields is None else {"nodes.dconf": fields}
+        stats = ConversionStats()
+        convert_file(str(main), stats, {str(main): None}, snell_legacy=legacy)
+        nodes = (tmp_path / "v4" / "nodes-v4.dconf").read_text().splitlines()
+        main_out = (tmp_path / "v4" / "main-v4.conf").read_text().splitlines()
+        return nodes, main_out, stats
+
+    def _fields(self, servers, **extra):
+        return {"port": "7000", "psk": self.PSK, "servers": servers, **extra}
+
+    def test_only_listed_server_rewritten_rest_commented_and_cascades(self, tmp_path):
+        nodes, main, stats = self._run(tmp_path, self._fields("listed.fake.example"))
+        assert nodes[0] == f"S6 = snell, listed.fake.example, 7000, psk={self.PSK}, version=4"
+        assert nodes[1] == "# [V5+] " + self.OTHER
+        assert "GL = select, S6" in main
+        assert "DOMAIN,l.com,GL" in main
+        assert any(l.startswith("# [V5+ cascade] GR = select") for l in main)
+        assert "# [V5+ cascade] DOMAIN,r.com,GR" in main
+        assert "GB = select, S6" in main
+        assert stats.lines_commented >= 1
+
+    def test_unlisted_nodes_same_as_no_override(self, tmp_path):
+        listed_none = self._run(tmp_path / "a", self._fields("nothing.fake.example"))
+        no_override = self._run(tmp_path / "b", None)
+        assert listed_none[:2] == no_override[:2]
+
+    def test_whitespace_separated_list(self, tmp_path):
+        servers = "x.fake.example   relay.fake.example\tlisted.fake.example"
+        nodes, _, _ = self._run(tmp_path, self._fields(servers))
+        assert ", 7000," in nodes[0] and ", 7000," in nodes[1]
+
+    @pytest.mark.parametrize("servers", [
+        "listed.fake.exampl", "listed.fake.example.org", "LISTED.fake.example",
+    ])
+    def test_literal_exact_match(self, tmp_path, servers):
+        nodes, _, _ = self._run(tmp_path, self._fields(servers))
+        assert nodes[0] == "# [V5+] " + self.LISTED
+
+    def test_matches_original_server_when_server_overridden(self, tmp_path):
+        fields = self._fields("listed.fake.example", server="legacy.fake.example")
+        nodes, _, _ = self._run(tmp_path, fields)
+        assert nodes[0] == f"S6 = snell, legacy.fake.example, 7000, psk={self.PSK}, version=4"
+        assert nodes[1] == "# [V5+] " + self.OTHER
+
+    def test_log_has_no_server_values(self, tmp_path):
+        _, _, stats = self._run(tmp_path, self._fields("listed.fake.example"))
+        logged = repr(stats.changes)
+        assert "servers" not in logged
+        assert "旧版实例: port, psk" in logged
+        for secret in (self.PSK, "listed.fake.example", "relay.fake.example"):
+            assert secret not in logged
+
+    def test_load_accepts_servers(self, tmp_path):
+        from converter import load_snell_legacy
+        f = tmp_path / "o.ini"
+        f.write_text("[n.dconf]\nport = 7000\nservers = a.fake.example b.fake.example\n")
+        f.chmod(0o600)
+        assert load_snell_legacy(str(f)) == {
+            "n.dconf": {"port": "7000", "servers": "a.fake.example b.fake.example"}}
+
+    @pytest.mark.parametrize("text", [
+        "[n.dconf]\nservers = secret.fake.example\n",                  # no field to override
+        "[n.dconf]\nport = 7000\nservers = secret.fake.example,x\n",   # comma
+        "[n.dconf]\nport = 7000\nservers =\n",                         # empty
+    ])
+    def test_load_rejects_bad_servers_without_echo(self, tmp_path, capsys, text):
+        from converter import load_snell_legacy
+        f = tmp_path / "o.ini"
+        f.write_text(text)
+        f.chmod(0o600)
+        with pytest.raises(SystemExit) as exc:
+            load_snell_legacy(str(f))
+        captured = capsys.readouterr()
+        assert "secret.fake.example" not in str(exc.value) + captured.out + captured.err
+
+
 class TestSnellLegacyLoading:
     PSK = "FAKE-LEGACY-PSK-0000"
 
