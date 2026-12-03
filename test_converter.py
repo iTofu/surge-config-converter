@@ -4021,6 +4021,96 @@ class TestSnellLegacyServers:
         assert "secret.fake.example" not in str(exc.value) + captured.out + captured.err
 
 
+# --- T82: servers entries may pin a port (host:port, [IPv6]:port) ---
+
+class TestSnellLegacyServerPort:
+    PSK = "FAKE-LEGACY-PSK-0000"
+    A = "A6 = snell, node-a.example.net, 1234, psk=FAKE-V6-PSK, version=6"
+    B = "B6 = snell, node-a.example.net, 5678, psk=FAKE-V6-PSK, version=6"
+    V6 = "C6 = snell, 2001:db8::1, 1234, psk=FAKE-V6-PSK, version=6"
+
+    def _run(self, tmp_path, servers):
+        (tmp_path / "work-vps.dconf").write_text("\n".join([self.A, self.B, self.V6]) + "\n")
+        main = tmp_path / "main.conf"
+        main.write_text("[Proxy]\n#!include work-vps.dconf\n")
+        legacy = {"work-vps.dconf": {"port": "4321", "psk": self.PSK, "servers": servers}}
+        stats = ConversionStats()
+        convert_file(str(main), stats, {str(main): None}, snell_legacy=legacy)
+        return (tmp_path / "v4" / "work-vps-v4.dconf").read_text().splitlines(), stats
+
+    def _legacy(self, line):
+        return line.replace(", 1234,", ", 4321,").replace(", 5678,", ", 4321,").replace(
+            "FAKE-V6-PSK", self.PSK).replace("version=6", "version=4")
+
+    def test_host_port_matches_only_that_port(self, tmp_path):
+        nodes, _ = self._run(tmp_path, "node-a.example.net:1234")
+        assert nodes == [self._legacy(self.A), "# [V5+] " + self.B, "# [V5+] " + self.V6]
+
+    def test_bare_host_still_matches_any_port(self, tmp_path):
+        nodes, _ = self._run(tmp_path, "node-a.example.net")
+        assert nodes[:2] == [self._legacy(self.A), self._legacy(self.B)]
+
+    def test_mixed_entries(self, tmp_path):
+        nodes, _ = self._run(tmp_path, "node-a.example.net:5678 [2001:db8::1]:1234")
+        assert nodes == ["# [V5+] " + self.A, self._legacy(self.B), self._legacy(self.V6)]
+
+    @pytest.mark.parametrize("servers", ["2001:db8::1", "[2001:db8::1]"])
+    def test_ipv6_host_without_port(self, tmp_path, servers):
+        nodes, _ = self._run(tmp_path, servers)
+        assert nodes[2] == self._legacy(self.V6)
+
+    @pytest.mark.parametrize("servers", ["node-a.example.net:9999", "[2001:db8::1]:5678"])
+    def test_port_mismatch_not_rewritten(self, tmp_path, servers):
+        nodes, _ = self._run(tmp_path, servers)
+        assert nodes == ["# [V5+] " + l for l in (self.A, self.B, self.V6)]
+
+    def test_log_has_no_server_or_port_values(self, tmp_path):
+        _, stats = self._run(tmp_path, "node-a.example.net:1234")
+        logged = repr(stats.changes)
+        for secret in (self.PSK, "node-a.example.net", "4321"):
+            assert secret not in logged
+
+    @pytest.mark.parametrize("entry, expected", [
+        ("example.com", ("example.com", None)),
+        ("example.com:1234", ("example.com", "1234")),
+        ("2001:db8::1", ("2001:db8::1", None)),
+        ("[2001:db8::1]", ("2001:db8::1", None)),
+        ("[2001:db8::1]:5678", ("2001:db8::1", "5678")),
+        ("example.com:", None),
+        (":1234", None),
+        ("example.com:abc", None),
+        ("example.com:١٢", None),
+        ("[2001:db8::1", None),
+        ("[2001:db8::1]5678", None),
+        ("[2001:db8::1]:", None),
+        ("[]:1234", None),
+    ])
+    def test_parse_entry(self, entry, expected):
+        from converter import parse_legacy_server
+        assert parse_legacy_server(entry) == expected
+
+    @pytest.mark.parametrize("servers", [
+        "secret.example.com:abc", "secret.example.com: other.example.com", "[secret::1]x",
+    ])
+    def test_load_rejects_bad_entry_without_echo(self, tmp_path, capsys, servers):
+        from converter import load_snell_legacy
+        f = tmp_path / "o.ini"
+        f.write_text(f"[work-vps.dconf]\nport = 4321\nservers = {servers}\n")
+        f.chmod(0o600)
+        with pytest.raises(SystemExit) as exc:
+            load_snell_legacy(str(f))
+        out = str(exc.value) + "".join(capsys.readouterr())
+        assert "secret" not in out and "servers" in out
+
+    def test_load_accepts_port_entries(self, tmp_path):
+        from converter import load_snell_legacy
+        f = tmp_path / "o.ini"
+        text = "node-a.example.net:1234 [2001:db8::1]:5678 2001:db8::2 example.com"
+        f.write_text(f"[work-vps.dconf]\nport = 4321\nservers = {text}\n")
+        f.chmod(0o600)
+        assert load_snell_legacy(str(f))["work-vps.dconf"]["servers"] == text
+
+
 class TestSnellLegacyLoading:
     PSK = "FAKE-LEGACY-PSK-0000"
 

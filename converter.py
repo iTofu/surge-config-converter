@@ -63,9 +63,11 @@ _SNELL_LEGACY_FIELD_RES = {
     "port": re.compile(r'^[^=]+=[^,]*,[^,]*,\s*([^,]*?)\s*(?=,|$)'),
     "psk": re.compile(r'(?<![\w-])psk\s*=\s*([^,]*?)\s*(?=,|$)'),
 }
-# Optional selector key: whitespace-separated hosts. When present, only nodes
-# whose server field literally equals one of them are rewritten; the file's
-# other version=6+ nodes are disabled as if the file had no override.
+# Optional selector key: whitespace-separated `host` / `host:port` entries
+# (IPv6: `[addr]` / `[addr]:port`; a bare literal with several colons is a
+# host). When present, only nodes whose server field (and port field, if the
+# entry has one) literally equal an entry are rewritten; the file's other
+# version=6+ nodes are disabled as if the file had no override.
 SNELL_LEGACY_SERVERS_KEY = "servers"
 SNELL_LEGACY_FILENAME = "snell-legacy.ini"
 
@@ -716,11 +718,33 @@ def _replace_group(regex, line, value):
     return line if m is None else line[:m.start(1)] + value + line[m.end(1):]
 
 
+def parse_legacy_server(entry):
+    """One servers entry → (host, port or None for any port); None if malformed.
+
+    `host`, `host:port`, `[addr]`, `[addr]:port`. Without brackets, an entry
+    with several colons is a bare IPv6 literal and names only a host.
+    """
+    if entry.startswith("["):
+        host, sep, rest = entry[1:].partition("]")
+        port = rest[1:] if rest.startswith(":") else None
+        ok = sep and host and (not rest or _is_port(port))
+        return (host, port) if ok else None
+    if entry.count(":") != 1:
+        return (entry, None)
+    host, port = entry.split(":")
+    return (host, port) if host and _is_port(port) else None
+
+
+def _is_port(value):
+    return bool(value) and value.isascii() and value.isdigit()
+
+
 def snell_legacy_fields(line, legacy):
     """The override fields that apply to this node, or None.
 
     Without a servers selector the whole file's override applies; with one,
-    only a node whose server field is literally listed gets it.
+    only a node whose server field (and port field, when the entry gives a
+    port) literally matches a listed entry gets it.
     """
     if not legacy:
         return None
@@ -728,8 +752,12 @@ def snell_legacy_fields(line, legacy):
     servers = legacy.get(SNELL_LEGACY_SERVERS_KEY)
     if servers is None:
         return fields
-    m = _SNELL_LEGACY_FIELD_RES["server"].search(line)
-    return fields if m and m.group(1) in servers.split() else None
+    host = _SNELL_LEGACY_FIELD_RES["server"].search(line)
+    port = _SNELL_LEGACY_FIELD_RES["port"].search(line)
+    node = (host and host.group(1), port and port.group(1))
+    hit = any(node[0] == h and p in (None, node[1])
+              for h, p in filter(None, map(parse_legacy_server, servers.split())))
+    return fields if hit else None
 
 
 def snell_legacy_line(line, fields):
@@ -1879,6 +1907,10 @@ def _check_legacy_section(path, name, fields):
     for key, value in fields.items():
         if not value or "," in value or "\n" in value or (key == "port" and not value.isdigit()):
             sys.exit(f"错误: {path} [{name}] 的 {key} 取值无效（不能为空、含逗号或换行，port 须为数字）")
+    servers = fields.get(SNELL_LEGACY_SERVERS_KEY, "")
+    if any(parse_legacy_server(entry) is None for entry in servers.split()):
+        sys.exit(f"错误: {path} [{name}] 的 {SNELL_LEGACY_SERVERS_KEY} 含无效条目"
+                 "（应为 host、host:port、[IPv6] 或 [IPv6]:port，port 须为数字）")
 
 
 def load_snell_legacy(path):

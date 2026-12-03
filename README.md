@@ -77,14 +77,14 @@ Snell v6 server 不兼容 v4 客户端，同一端口也不能同时跑两个版
 port = 8444
 psk = <legacy-psk>
 # server = legacy.example.com
-# servers = a.example.com b.example.com
+# servers = a.example.com b.example.com:1234 [2001:db8::1]:5678
 ```
 
 - 覆盖字段只有 `server`、`port`、`psk`，都可选、至少一个；另有可选的选择键 `servers`。键名区分大小写；`%` 不做插值。未知键、空值、含逗号或换行的值、非数字端口都会报错退出，报错信息不含取值
 - 加载顺序：命令行 `--snell-legacy PATH`；未给时若存在 `${XDG_CONFIG_HOME:-~/.config}/surge-config-converter/snell-legacy.ini` 则自动加载；都没有则功能关闭，行为与不支持此功能时完全一致
 - 文件含凭证，权限宽于 `0600` 时打印警告。运行日志只出现文件名、节点名、计数和被替换的键名，不出现 server / psk / servers 的值
 - 命中 section 的源文件里，未注释的 Snell `version=6` 及以上节点不注释：`version` 改为 `4`，并替换给出的 `server` / `port` / `psk` 字段，其余字段逐字节不变（含空格风格），所在策略组与规则不级联；改写后的行继续走上表的常规转换（如 `shadow-tls-version=3` 降为 `2`）
-- `servers`：空格分隔的主机列表，按节点行 server 字段的字面值精确匹配（区分大小写，不解析域名）。「有没有旧版实例」是后端主机的属性，同一文件里可能混有只做转发、没有旧版实例的节点：给了 `servers` 时只有 server 在列表里的 v6 节点按上条改写，其余 v6 节点按下条「未命中」处理；匹配用改写前的 server 值。不给 `servers` 时整个文件命中，行为不变
+- `servers`：「有没有旧版实例」是后端主机（或主机上某个端口的 v6 实例）的属性，同一文件里可能混有只做转发、没有旧版实例的节点。`servers` 是空格分隔的条目列表，每项是 `host`（匹配该主机的任意端口）或 `host:port`（只匹配该端口，用于同一主机上跑着多个 v6 实例、只有其中一个有对应旧版实例的情况）；IPv6 写 `[addr]` 或 `[addr]:port`，不带方括号、含多个冒号的条目按纯主机处理。按节点行 server / port 字段的字面值精确匹配（区分大小写，不解析域名），匹配用改写前的值。给了 `servers` 时只有命中条目的 v6 节点按上条改写，其余 v6 节点按下条「未命中」处理；不给 `servers` 时整个文件命中，行为不变。条目格式不对（如 `host:abc`、`[addr]x`）报错退出，报错信息不含取值
 - 未命中的文件（以及被 `servers` 排除的节点）照旧注释并级联；已注释的 v6 节点原样保留；`version=5` 节点照旧只降为 `4`；其他 v5+ 独有协议照旧注释
 
 ### 策略组（[Proxy Group]）
