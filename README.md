@@ -62,10 +62,11 @@ Documents/
 | `trust-tunnel` | 注释（Mac 6.4.4+） |
 | Snell `version=5` | 替换为 `version=4` |
 | Snell `version=6` 及以上 | 注释（v4 无对应版本）；配了旧版实例覆盖的文件改写为 `version=4`，见下文 |
+| `ss` 且 `encrypt-method=2022-blake3-*`（Shadowsocks 2022） | 注释（iOS 5.14.0+ / Mac 5.9.0+） |
 | `shadow-tls-version=3` | 替换为 `shadow-tls-version=2` |
-| `port-hopping` / `port-hopping-interval` / `ecn` / `block-quic` | 移除参数 |
+| `port-hopping` / `port-hopping-interval` / `ecn` / `block-quic` / `udp-port` | 移除参数 |
 
-被注释掉的节点行（`#` / `;` / `//` 开头，可重复、可带空格）在产出的 `-v4` 文件里按上表同样改参数，注释前缀原样保留，取消注释即可在 v4 使用；v5+ 独有协议与 Snell `version=6` 及以上的注释行本已停用，原样保留。去掉前缀后必须是完整的 `名称 = 类型, host, port, key=value...` 才转换，其余注释文字一律原样。注释行不参与「是否需要转换」的判定：只有注释行变化时不产出 `v4/`，也不会因此放弃托管配置。
+被注释掉的节点行（`#` / `;` / `//` 开头，可重复、可带空格）在产出的 `-v4` 文件里按上表同样改参数，注释前缀原样保留，取消注释即可在 v4 使用；v5+ 独有协议、Snell `version=6` 及以上与 Shadowsocks 2022 的注释行本已停用，原样保留。去掉前缀后必须是完整的 `名称 = 类型, host, port, key=value...` 才转换，其余注释文字一律原样。注释行不参与「是否需要转换」的判定：只有注释行变化时不产出 `v4/`，也不会因此放弃托管配置。
 
 ### Snell 旧版实例覆盖（可选）
 

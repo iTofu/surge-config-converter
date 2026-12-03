@@ -113,7 +113,13 @@ _V5PLUS_NESTED_RULE_RE = re.compile(
 )
 
 # Proxy parameters to remove (v5+ only)
-V5PLUS_ONLY_PROXY_PARAMS = {"port-hopping", "port-hopping-interval", "ecn", "block-quic"}
+# (udp-port: iOS 5.14.0+ / Mac 5.9.0+)
+V5PLUS_ONLY_PROXY_PARAMS = {
+    "port-hopping", "port-hopping-interval", "ecn", "block-quic", "udp-port",
+}
+
+# Shadowsocks 2022 encrypt-method prefix (iOS 5.14.0+ / Mac 5.9.0+)
+SS2022_METHOD_PREFIX = "2022-blake3-"
 
 # Cascade-cleanup tag prefix: distinguishes follow-on deletions from direct hits.
 CASCADE_TAG = "# [V5+ cascade] "
@@ -700,11 +706,16 @@ def remove_proxy_params(line, params_to_remove):
 def v5plus_only_proxy_reason(line):
     """Why an uncommented proxy line cannot exist in v4 at all, or None.
 
-    Covers v5+ only proxy types and snell versions with no v4 equivalent.
+    Covers v5+ only proxy types, snell versions and ss encrypt-methods
+    with no v4 equivalent.
     """
     proxy_type = extract_proxy_type(line)
     if proxy_type in V5PLUS_ONLY_PROXY_TYPES:
         return proxy_type
+    if proxy_type == "ss":
+        method = extract_proxy_option(line, "encrypt-method") or ""
+        if method.lower().startswith(SS2022_METHOD_PREFIX):
+            return f"ss encrypt-method={method}"
     if proxy_type == "snell":
         m = _SNELL_VERSION_RE.search(line)
         if m and int(m.group(1)) > SNELL_MAX_V4_VERSION:

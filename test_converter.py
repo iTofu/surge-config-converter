@@ -2184,6 +2184,69 @@ class TestSnellVersion6:
         assert stats.lines_commented == 0
 
 
+# --- T37c: Shadowsocks 2022 (iOS 5.14.0+ / Mac 5.9.0+) has no v4 equivalent ---
+
+class TestShadowsocks2022:
+    def test_ss2022_commented_legacy_kept(self):
+        stats = ConversionStats()
+        result = convert("""
+            [Proxy]
+            A = ss, x.com, 443, encrypt-method=2022-blake3-aes-128-gcm, password=pwd
+            B = ss, y.com, 443, encrypt-method=2022-blake3-aes-256-gcm, password=pwd
+            C = ss, z.com, 443, encrypt-method=aes-128-gcm, password=pwd
+        """, stats=stats)
+        lines = result.splitlines()
+        assert lines[1] == "# [V5+] A = ss, x.com, 443, encrypt-method=2022-blake3-aes-128-gcm, password=pwd"
+        assert lines[2] == "# [V5+] B = ss, y.com, 443, encrypt-method=2022-blake3-aes-256-gcm, password=pwd"
+        assert lines[3] == "C = ss, z.com, 443, encrypt-method=aes-128-gcm, password=pwd"
+        assert stats.lines_commented == 2
+        assert ("注释", "A (ss encrypt-method=2022-blake3-aes-128-gcm)") in [(c[3], c[4]) for c in stats.changes]
+
+    def test_key_case_insensitive(self):
+        result = convert("""
+            [Proxy]
+            A = ss, x.com, 443, Encrypt-Method=2022-blake3-aes-128-gcm, password=pwd
+        """)
+        assert result.splitlines()[1].startswith("# [V5+] A = ss")
+
+    def test_udp_port_removed(self):
+        result = convert("""
+            [Proxy]
+            C = ss, z.com, 443, encrypt-method=aes-128-gcm, password=pwd, udp-port=2345
+        """)
+        assert result.splitlines()[1] == "C = ss, z.com, 443, encrypt-method=aes-128-gcm, password=pwd"
+
+    def test_cross_file_cascade(self, tmp_path):
+        nodes = tmp_path / "nodes.dconf"
+        nodes.write_text(
+            "S128 = ss, 1.2.3.4, 443, encrypt-method=2022-blake3-aes-128-gcm, password=pwd\n"
+            "S256 = ss, 1.2.3.4, 444, encrypt-method=2022-blake3-aes-256-gcm, password=pwd\n"
+            "OLD = ss, 5.6.7.8, 443, encrypt-method=aes-128-gcm, password=pwd\n"
+        )
+        main = tmp_path / "main.conf"
+        main.write_text(
+            "[Proxy]\n"
+            "#!include nodes.dconf\n"
+            "[Proxy Group]\n"
+            "Mixed = select, S128, S256, OLD\n"
+            "Only2022 = select, S128, S256\n"
+            "[Rule]\n"
+            "DOMAIN,a.com,Only2022\n"
+            "DOMAIN,b.com,Mixed\n"
+        )
+        stats = ConversionStats()
+        convert_file(str(main), stats, {str(main): None})
+        nodes_out = (tmp_path / "v4" / "nodes-v4.dconf").read_text().splitlines()
+        assert nodes_out[0].startswith("# [V5+] S128 = ss")
+        assert nodes_out[1].startswith("# [V5+] S256 = ss")
+        assert nodes_out[2] == "OLD = ss, 5.6.7.8, 443, encrypt-method=aes-128-gcm, password=pwd"
+        main_out = (tmp_path / "v4" / "main-v4.conf").read_text().splitlines()
+        assert "Mixed = select, OLD" in main_out
+        assert "# [V5+ cascade] Only2022 = select" in main_out
+        assert "# [V5+ cascade] DOMAIN,a.com,Only2022" in main_out
+        assert "DOMAIN,b.com,Mixed" in main_out
+
+
 # --- T38: Proxy name extraction with special characters ---
 
 class TestProxyNameExtraction:
