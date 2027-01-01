@@ -4913,3 +4913,66 @@ class TestRound6Fixes:
         assert "# [V5+] Dead = vless, 1.1.1.1, 443, username=u\n" in out
         assert "# [V5+ cascade] DOMAIN,dead.example,Dead\n" in out
         assert "FINAL,Good\n" in out
+
+
+# --- Local scripts ---
+
+class TestLocalScripts:
+    PROXY = "[Proxy]\nA = hysteria2, 1.1.1.1, 443, password=x\nB = trojan, 2.2.2.2, 443, password=x\n"
+
+    def _convert(self, tmp_path, script_lines, proxy=PROXY):
+        main = tmp_path / "main.conf"
+        main.write_text(proxy + "[Script]\n" + script_lines)
+        convert_file(str(main), ConversionStats(), {str(main): None})
+        return tmp_path / "v4"
+
+    def test_local_script_copied_and_reference_kept(self, tmp_path):
+        (tmp_path / "traffic.js").write_bytes(b"$done({})\r\n")
+        v4 = self._convert(tmp_path, "t = type=generic,script-path=traffic.js,argument=x\n")
+        assert (v4 / "traffic.js").read_bytes() == b"$done({})\r\n"
+        assert "script-path=traffic.js,argument=x" in (v4 / "main-v4.conf").read_text()
+
+    def test_quoted_and_subdirectory_path(self, tmp_path):
+        (tmp_path / "js").mkdir()
+        (tmp_path / "js" / "a b.js").write_text("1")
+        v4 = self._convert(tmp_path, 't = type=generic, script-path = "js/a b.js"\n')
+        assert (v4 / "js" / "a b.js").read_text() == "1"
+
+    def test_script_in_included_file_copied(self, tmp_path):
+        (tmp_path / "traffic.js").write_text("1")
+        (tmp_path / "s.dconf").write_text("[Script]\nt = type=generic,script-path=traffic.js\n")
+        v4 = self._convert(tmp_path, "#!include s.dconf\n")
+        assert (v4 / "traffic.js").read_text() == "1"
+
+    def test_commented_url_and_outside_paths_skipped(self, tmp_path):
+        (tmp_path / "off.js").write_text("1")
+        v4 = self._convert(
+            tmp_path,
+            "# a = type=generic,script-path=off.js\n"
+            "b = type=generic,script-path=https://example.com/b.js\n"
+            "c = type=generic,script-path=../c.js\n",
+        )
+        assert sorted(p.name for p in v4.iterdir()) == ["main-v4.conf"]
+
+    def test_missing_script_warns(self, tmp_path, capsys):
+        v4 = self._convert(tmp_path, "t = type=generic,script-path=gone.js\n")
+        assert not (v4 / "gone.js").exists()
+        assert "gone.js" in capsys.readouterr().err
+
+    def test_changed_copy_backed_up_unchanged_left_alone(self, tmp_path):
+        script = tmp_path / "traffic.js"
+        line = "t = type=generic,script-path=traffic.js\n"
+        script.write_text("1")
+        self._convert(tmp_path, line)
+        v4 = self._convert(tmp_path, line)
+        assert not (v4 / "traffic-deprecated.js").exists()
+        script.write_text("2")
+        self._convert(tmp_path, line)
+        assert (v4 / "traffic.js").read_text() == "2"
+        assert (v4 / "traffic-deprecated.js").read_text() == "1"
+
+    def test_no_conversion_no_copy(self, tmp_path):
+        (tmp_path / "traffic.js").write_text("1")
+        v4 = self._convert(tmp_path, "t = type=generic,script-path=traffic.js\n",
+                           proxy="[Proxy]\nB = trojan, 2.2.2.2, 443, password=x\n")
+        assert not v4.exists()

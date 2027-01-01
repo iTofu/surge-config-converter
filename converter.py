@@ -19,6 +19,7 @@ Output layout:
     #!include work-vps-v4.dconf) with no directory prefix. v4/ is
     self-contained: whenever anything needs conversion, every file the
     profile loads gets a -v4 copy (verbatim if it needed no conversion),
+    and local scripts (script-path) are copied under their own name,
     so copying v4/ alone to the Surge v4 device is enough.
 
 Limitation:
@@ -70,6 +71,9 @@ _SNELL_LEGACY_FIELD_RES = {
 # version=6+ nodes are disabled as if the file had no override.
 SNELL_LEGACY_SERVERS_KEY = "servers"
 SNELL_LEGACY_FILENAME = "snell-legacy.ini"
+
+# Local script referenced by a [Script] line; the path may be double-quoted.
+_SCRIPT_PATH_RE = re.compile(r'(?<![\w-])script-path\s*=\s*(?:"([^"]+)"|([^,"]+))')
 
 # Sections that should be entirely commented out in v4 (static names).
 # Dynamic v5+ sections ([Tailscale <name>], [Ruleset <name>], [WireGuard *])
@@ -469,6 +473,28 @@ def backup_if_exists(filepath):
         os.rename(filepath, backup)
         return backup
     return None
+
+
+def local_script_paths(text, default_section=None):
+    """Relative script-path values of the active [Script] lines in text.
+
+    URLs, absolute paths and paths climbing out of the profile directory are
+    skipped: they have no counterpart inside v4/.
+    """
+    lines = text.splitlines()
+    paths = []
+    for line, section in zip(lines, compute_sections(lines, default_section)):
+        if section != "Script" or line.lstrip().startswith(("#", ";", "//")):
+            continue
+        m = _SCRIPT_PATH_RE.search(line)
+        if not m:
+            continue
+        path = (m.group(1) or m.group(2)).strip()
+        if "://" in path or os.path.isabs(path) or ".." in Path(path).parts:
+            continue
+        if path not in paths:
+            paths.append(path)
+    return paths
 
 
 def comment_line(line):
@@ -1868,7 +1894,35 @@ class Pipeline:
             if abs_path == root_abs:
                 root_output = output_path
 
+        self._copy_local_scripts()
         return root_output
+
+    def _copy_local_scripts(self):
+        """Copy local scripts of emitted files into v4/, name and bytes kept.
+
+        script-path values need no rewrite, so unlike -v4 files a script
+        keeps its own name and its relative location.
+        """
+        for abs_path in self.emitting:
+            state = self.files[abs_path]
+            if not state.output_written:
+                continue
+            for rel in local_script_paths(state.converted, state.default_section):
+                source = Path(abs_path).parent / rel
+                target = Path(state.output_path).parent / rel
+                if not source.is_file():
+                    print(f"警告: 本地脚本不存在，未复制: {source}", file=sys.stderr)
+                    continue
+                content = source.read_bytes()
+                if target.is_file() and target.read_bytes() == content:
+                    continue
+                target.parent.mkdir(parents=True, exist_ok=True)
+                backup = backup_if_exists(str(target))
+                if backup:
+                    self.stats.deprecated_files.append(backup)
+                    print(f"已备份: {target} → {backup}")
+                target.write_bytes(content)
+                print(f"已复制本地脚本: {source} → {target}")
 
     def run(self, root_path, default_section=None):
         state = self.discover(root_path, default_section)
