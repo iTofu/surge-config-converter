@@ -3957,6 +3957,24 @@ class TestSnellLegacyOverride:
         nodes, _, _ = self._run(tmp_path, line, {"nodes.dconf": {"port": "7000"}})
         assert nodes[0] == "S6 = snell, h.example, 7000, psk=x, version=4, shadow-tls-version=2"
 
+    @pytest.mark.parametrize("line, expected", [
+        ("S6 = snell, h.example, 6000, psk=x, version=6, mode=unshaped, tfo=true",
+         "S6 = snell, h.example, 7000, psk=x, version=4, tfo=true"),
+        ("S6 = snell, h.example, 6000, psk=x, mode = default, version=6",
+         "S6 = snell, h.example, 7000, psk=x, version=4"),
+    ])
+    def test_v6_only_mode_removed(self, tmp_path, line, expected):
+        # Surge rejects the whole line otherwise: "Snell mode requires v6."
+        nodes, main, stats = self._run(tmp_path, line + "\n", {"nodes.dconf": {"port": "7000"}})
+        assert nodes[0] == expected
+        assert "G6 = select, S6" in main
+        assert any("mode (S6)" in repr(c) for c in stats.changes)
+
+    def test_mode_kept_on_nodes_without_legacy_instance(self, tmp_path):
+        line = "S6 = snell, h.example, 6000, psk=x, version=6, mode=unshaped"
+        nodes, _, _ = self._run(tmp_path, line + "\n", {"other.dconf": {"port": "7000"}})
+        assert nodes[0] == "# [V5+] " + line
+
     def test_unmatched_file_still_commented_and_cascades(self, tmp_path):
         legacy = {"other.dconf": {"port": "7000", "psk": self.PSK}}
         nodes, main, _ = self._run(tmp_path, self.V6 + "\n", legacy)

@@ -64,6 +64,9 @@ _SNELL_LEGACY_FIELD_RES = {
     "port": re.compile(r'^[^=]+=[^,]*,[^,]*,\s*([^,]*?)\s*(?=,|$)'),
     "psk": re.compile(r'(?<![\w-])psk\s*=\s*([^,]*?)\s*(?=,|$)'),
 }
+# Snell version=6+ only parameters, dropped when a node is rewritten to
+# version=4 (Surge rejects the whole line: "Snell mode requires v6.").
+SNELL_V6_ONLY_PARAMS = {"mode"}
 # Optional selector key: whitespace-separated `host` / `host:port` entries
 # (IPv6: `[addr]` / `[addr]:port`; a bare literal with several colons is a
 # host). When present, only nodes whose server field (and port field, if the
@@ -835,6 +838,9 @@ def transform_proxy_line(line, stats, filename, line_num, section, legacy=None):
         stats.add_change(filename, line_num, section, f"{reason} → version=4",
                          f"{name} (旧版实例: {', '.join(fields)})")
         reason = None
+        v5plus_params = V5PLUS_ONLY_PROXY_PARAMS | SNELL_V6_ONLY_PARAMS
+    else:
+        v5plus_params = V5PLUS_ONLY_PROXY_PARAMS
     if reason:
         stats.count_commented(filename)
         stats.add_change(filename, line_num, section, "注释", f"{name} ({reason})")
@@ -858,7 +864,7 @@ def transform_proxy_line(line, stats, filename, line_num, section, legacy=None):
         stats.add_change(filename, line_num, section, "shadow-tls-version=3 → 2", name)
 
     # Remove v5+ only parameters
-    modified, removed = remove_proxy_params(modified, V5PLUS_ONLY_PROXY_PARAMS)
+    modified, removed = remove_proxy_params(modified, v5plus_params)
     stats.count_params(filename, len(removed))
     for param in removed:
         stats.add_change(filename, line_num, section, "移除参数", f"{param} ({name})")
